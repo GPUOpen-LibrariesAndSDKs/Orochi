@@ -360,22 +360,34 @@ TEST_F( OroTestBase, link )
 	}
 }
 
-// Compiles HIP source to SPIR-V with hiprtc. Not OrochiUtils::getData: it adds the device's own architecture, which
-// would take precedence. On failure, returns false with the compile log in 'log'.
-static bool compileToSpirv( const std::string& code, const char* name, std::vector<char>& dst, std::string& log )
+// Outcome of compileWithHiprtc. Only a failing orortcCompileProgram can mean that hiprtc lacks the SPIR-V target.
+enum class CompileOutcome
+{
+	Success,
+	CompileFailed,
+	OtherFailure,
+};
+
+// Compiles HIP source with hiprtc for 'arch', and keeps the bitcode output (SPIR-V for amdgcnspirv) if 'dst' is
+// given. Not OrochiUtils::getData: it adds the device's own architecture, which would take precedence. On failure,
+// 'log' says why.
+static CompileOutcome compileWithHiprtc( const std::string& code, const char* name, const char* arch, std::vector<char>* dst, std::string& log )
 {
 	orortcProgram prog;
 	if( orortcCreateProgram( &prog, code.c_str(), name, 0, nullptr, nullptr ) != ORORTC_SUCCESS )
 	{
 		log = "orortcCreateProgram failed";
-		return false;
+		return CompileOutcome::OtherFailure;
 	}
-	const char*		   opts[] = { "-std=c++17", "--offload-arch=amdgcnspirv" };
-	size_t			   size	  = 0;
-	const orortcResult result = orortcCompileProgram( prog, 2, opts );
+	const std::string  archOption = std::string( "--offload-arch=" ) + arch;
+	const char*		   opts[]	  = { "-std=c++17", archOption.c_str() };
+	CompileOutcome	   outcome	  = CompileOutcome::Success;
+	size_t			   size		  = 0;
+	const orortcResult result	  = orortcCompileProgram( prog, 2, opts );
 	if( result != ORORTC_SUCCESS )
 	{
-		log = std::string( "orortcCompileProgram: " ) + orortcGetErrorString( result ) + "\n";
+		outcome = CompileOutcome::CompileFailed;
+		log		= std::string( "orortcCompileProgram: " ) + orortcGetErrorString( result ) + "\n";
 		if( orortcGetProgramLogSize( prog, &size ) == ORORTC_SUCCESS && size != 0 )
 		{
 			std::string programLog( size, '\0' );
@@ -383,21 +395,23 @@ static bool compileToSpirv( const std::string& code, const char* name, std::vect
 			log += programLog;
 		}
 	}
-	else if( orortcGetBitcodeSize( prog, &size ) != ORORTC_SUCCESS || size == 0 )
+	else if( dst && ( orortcGetBitcodeSize( prog, &size ) != ORORTC_SUCCESS || size == 0 ) )
 	{
-		log = "compiled, but hiprtc produced no SPIR-V";
+		outcome = CompileOutcome::OtherFailure;
+		log		= "compiled, but orortcGetBitcodeSize returned no output";
 	}
-	else
+	else if( dst )
 	{
-		dst.resize( size );
-		if( orortcGetBitcode( prog, dst.data() ) != ORORTC_SUCCESS )
+		dst->resize( size );
+		if( orortcGetBitcode( prog, dst->data() ) != ORORTC_SUCCESS )
 		{
-			dst.clear();
-			log = "orortcGetBitcode failed";
+			dst->clear();
+			outcome = CompileOutcome::OtherFailure;
+			log		= "orortcGetBitcode failed";
 		}
 	}
 	orortcDestroyProgram( &prog );
-	return !dst.empty();
+	return outcome;
 }
 
 // Same two modules as 'link', linked with the driver API (oroLink*) instead of orortcLink*. On AMD they are SPIR-V,
@@ -408,17 +422,26 @@ TEST_F( OroTestBase, link_driver )
 	OROCHECK( oroGetDeviceProperties( &props, m_device ) );
 	const bool isAmd = oroGetCurAPI( 0 ) == ORO_API_HIP;
 
-	// Skip only when hiprtc cannot emit SPIR-V at all, which an empty kernel shows. The bundled gtest 1.6 has no
-	// GTEST_SKIP, so a skip is an early return with a message.
+	// Skip only when hiprtc lacks the SPIR-V target: compiling an empty kernel fails for SPIR-V and succeeds for the
+	// device itself. Any other failure fails the test. The bundled gtest 1.6 has no GTEST_SKIP, so a skip is an
+	// early return with a message.
 	if( isAmd )
 	{
-		std::vector<char> probe;
+		const std::string probe = "extern \"C\" __global__ void probe() {}";
+		std::vector<char> spirv;
 		std::string		  log;
-		if( !compileToSpirv( "extern \"C\" __global__ void probe() {}", "probe", probe, log ) )
+		const CompileOutcome outcome = compileWithHiprtc( probe, "probe", "amdgcnspirv", &spirv, log );
+		if( outcome == CompileOutcome::CompileFailed )
 		{
-			printf( "[  SKIPPED ] link_driver: hiprtc cannot compile to SPIR-V (ROCm 10.0 or later is needed):\n%s\n", log.c_str() );
-			return;
+			std::string deviceLog;
+			if( compileWithHiprtc( probe, "probe", props.gcnArchName, nullptr, deviceLog ) == CompileOutcome::Success )
+			{
+				printf( "[  SKIPPED ] link_driver: hiprtc cannot compile to SPIR-V (ROCm 10.0 or later is needed):\n%s\n", log.c_str() );
+				return;
+			}
+			FAIL() << "hiprtc fails to compile an empty kernel for SPIR-V and for " << props.gcnArchName << ":\n" << log << deviceLog;
 		}
+		if( outcome != CompileOutcome::Success ) FAIL() << "hiprtc failed to compile an empty kernel to SPIR-V:\n" << log;
 	}
 
 	std::string arch = "-arch=sm_" + std::to_string( props.major ) + std::to_string( props.minor );
@@ -432,7 +455,8 @@ TEST_F( OroTestBase, link_driver )
 		if( isAmd )
 		{
 			std::string log;
-			if( !compileToSpirv( code, paths[i], data[i], log ) ) FAIL() << "hiprtc failed to compile " << paths[i] << " to SPIR-V:\n" << log;
+			if( compileWithHiprtc( code, paths[i], "amdgcnspirv", &data[i], log ) != CompileOutcome::Success )
+				FAIL() << "hiprtc failed to compile " << paths[i] << " to SPIR-V:\n" << log;
 		}
 		else
 		{
