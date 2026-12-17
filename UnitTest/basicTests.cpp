@@ -360,15 +360,68 @@ TEST_F( OroTestBase, link )
 	}
 }
 
+// Compiles HIP source to SPIR-V with hiprtc. Not OrochiUtils::getData: it adds the device's own architecture, which
+// would take precedence. On failure, returns false with the compile log in 'log'.
+static bool compileToSpirv( const std::string& code, const char* name, std::vector<char>& dst, std::string& log )
+{
+	orortcProgram prog;
+	if( orortcCreateProgram( &prog, code.c_str(), name, 0, nullptr, nullptr ) != ORORTC_SUCCESS )
+	{
+		log = "orortcCreateProgram failed";
+		return false;
+	}
+	const char*		   opts[] = { "-std=c++17", "--offload-arch=amdgcnspirv" };
+	size_t			   size	  = 0;
+	const orortcResult result = orortcCompileProgram( prog, 2, opts );
+	if( result != ORORTC_SUCCESS )
+	{
+		log = std::string( "orortcCompileProgram: " ) + orortcGetErrorString( result ) + "\n";
+		if( orortcGetProgramLogSize( prog, &size ) == ORORTC_SUCCESS && size != 0 )
+		{
+			std::string programLog( size, '\0' );
+			orortcGetProgramLog( prog, &programLog[0] );
+			log += programLog;
+		}
+	}
+	else if( orortcGetBitcodeSize( prog, &size ) != ORORTC_SUCCESS || size == 0 )
+	{
+		log = "compiled, but hiprtc produced no SPIR-V";
+	}
+	else
+	{
+		dst.resize( size );
+		if( orortcGetBitcode( prog, dst.data() ) != ORORTC_SUCCESS )
+		{
+			dst.clear();
+			log = "orortcGetBitcode failed";
+		}
+	}
+	orortcDestroyProgram( &prog );
+	return !dst.empty();
+}
+
 // Same two modules as 'link', linked with the driver API (oroLink*) instead of orortcLink*. On AMD they are SPIR-V,
-// which hiprtc emits from ROCm 10.0 on; the test is skipped when it cannot. On NVIDIA they are cubins.
+// which hiprtc emits from ROCm 10.0 on; on NVIDIA they are cubins.
 TEST_F( OroTestBase, link_driver )
 {
 	oroDeviceProp props;
 	OROCHECK( oroGetDeviceProperties( &props, m_device ) );
 	const bool isAmd = oroGetCurAPI( 0 ) == ORO_API_HIP;
 
-	std::string arch = "-arch=sm_" + std::to_string( props.major ) + std::string( "0" );
+	// Skip only when hiprtc cannot emit SPIR-V at all, which an empty kernel shows. The bundled gtest 1.6 has no
+	// GTEST_SKIP, so a skip is an early return with a message.
+	if( isAmd )
+	{
+		std::vector<char> probe;
+		std::string		  log;
+		if( !compileToSpirv( "extern \"C\" __global__ void probe() {}", "probe", probe, log ) )
+		{
+			printf( "[  SKIPPED ] link_driver: hiprtc cannot compile to SPIR-V (ROCm 10.0 or later is needed):\n%s\n", log.c_str() );
+			return;
+		}
+	}
+
+	std::string arch = "-arch=sm_" + std::to_string( props.major ) + std::to_string( props.minor );
 	const char* paths[] = { "../UnitTest/moduleTestKernel.h", "../UnitTest/moduleTestFunc.h" };
 	const char* names[] = { "moduleTestKernel", "moduleTestFunc" }; // plain names: hipLink* uses them as file names
 	std::vector<char> data[2];
@@ -378,21 +431,8 @@ TEST_F( OroTestBase, link_driver )
 		OrochiUtils::readSourceCode( paths[i], code );
 		if( isAmd )
 		{
-			// Not OrochiUtils::getData: it adds the device's own architecture, which would take precedence.
-			orortcProgram prog;
-			ORORTCCHECK( orortcCreateProgram( &prog, code.c_str(), paths[i], 0, nullptr, nullptr ) );
-			const char* opts[] = { "-std=c++17", "--offload-arch=amdgcnspirv" };
-			if( orortcCompileProgram( prog, 2, opts ) != ORORTC_SUCCESS )
-			{
-				printf( "link_driver skipped: hiprtc cannot compile to SPIR-V (ROCm 10.0 or later is needed).\n" );
-				ORORTCCHECK( orortcDestroyProgram( &prog ) );
-				return;
-			}
-			size_t size = 0;
-			ORORTCCHECK( orortcGetBitcodeSize( prog, &size ) );
-			data[i].resize( size );
-			ORORTCCHECK( orortcGetBitcode( prog, data[i].data() ) );
-			ORORTCCHECK( orortcDestroyProgram( &prog ) );
+			std::string log;
+			if( !compileToSpirv( code, paths[i], data[i], log ) ) FAIL() << "hiprtc failed to compile " << paths[i] << " to SPIR-V:\n" << log;
 		}
 		else
 		{
