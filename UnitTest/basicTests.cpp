@@ -359,6 +359,78 @@ TEST_F( OroTestBase, link )
 		ORORTCCHECK( oroModuleUnload( module ) );
 	}
 }
+
+// Same two modules as 'link', linked with the driver API (oroLink*) instead of orortcLink*. On AMD they are SPIR-V,
+// which hiprtc emits from ROCm 10.0 on; the test is skipped when it cannot. On NVIDIA they are cubins.
+TEST_F( OroTestBase, link_driver )
+{
+	oroDeviceProp props;
+	OROCHECK( oroGetDeviceProperties( &props, m_device ) );
+	const bool isAmd = oroGetCurAPI( 0 ) == ORO_API_HIP;
+
+	std::string arch = "-arch=sm_" + std::to_string( props.major ) + std::string( "0" );
+	const char* paths[] = { "../UnitTest/moduleTestKernel.h", "../UnitTest/moduleTestFunc.h" };
+	const char* names[] = { "moduleTestKernel", "moduleTestFunc" }; // plain names: hipLink* uses them as file names
+	std::vector<char> data[2];
+	for( int i = 0; i < 2; i++ )
+	{
+		std::string code;
+		OrochiUtils::readSourceCode( paths[i], code );
+		if( isAmd )
+		{
+			// Not OrochiUtils::getData: it adds the device's own architecture, which would take precedence.
+			orortcProgram prog;
+			ORORTCCHECK( orortcCreateProgram( &prog, code.c_str(), paths[i], 0, nullptr, nullptr ) );
+			const char* opts[] = { "-std=c++17", "--offload-arch=amdgcnspirv" };
+			if( orortcCompileProgram( prog, 2, opts ) != ORORTC_SUCCESS )
+			{
+				printf( "link_driver skipped: hiprtc cannot compile to SPIR-V (ROCm 10.0 or later is needed).\n" );
+				ORORTCCHECK( orortcDestroyProgram( &prog ) );
+				return;
+			}
+			size_t size = 0;
+			ORORTCCHECK( orortcGetBitcodeSize( prog, &size ) );
+			data[i].resize( size );
+			ORORTCCHECK( orortcGetBitcode( prog, data[i].data() ) );
+			ORORTCCHECK( orortcDestroyProgram( &prog ) );
+		}
+		else
+		{
+			std::vector<const char*> opts = { "--device-c", arch.c_str() };
+			OrochiUtils::getData( m_device, code.c_str(), paths[i], &opts, data[i] );
+		}
+		OROASSERT( !data[i].empty() );
+	}
+
+	oroLinkState_t linkState;
+	OROCHECK( oroLinkCreate( 0, nullptr, nullptr, &linkState ) );
+	const oroJitInputType type = isAmd ? oroJitInputSpirv : oroJitInputCubin;
+	for( int i = 0; i < 2; i++ )
+		OROCHECK( oroLinkAddData( linkState, type, data[i].data(), data[i].size(), names[i], 0, nullptr, nullptr ) );
+	void* binary = nullptr;
+	size_t binarySize = 0;
+	OROCHECK( oroLinkComplete( linkState, &binary, &binarySize ) );
+	OROASSERT( binary != nullptr );
+	OROASSERT( binarySize != 0 );
+
+	oroModule module;
+	OROCHECK( oroModuleLoadData( &module, binary ) );
+	OROCHECK( oroLinkDestroy( linkState ) );
+	oroFunction function = nullptr;
+	OROCHECK( oroModuleGetFunction( &function, module, "testKernel" ) );
+
+	int x_host = -1;
+	int* x_device = nullptr;
+	OROCHECK( oroMalloc( (oroDeviceptr*)&x_device, sizeof( int ) ) );
+	OROCHECK( oroMemset( (oroDeviceptr)x_device, 0, sizeof( int ) ) );
+	const void* args[] = { &x_device };
+	OrochiUtils::launch1D( function, 64, args, 64 );
+	OrochiUtils::waitForCompletion();
+	OROCHECK( oroMemcpyDtoH( &x_host, (oroDeviceptr)x_device, sizeof( int ) ) );
+	OROASSERT( x_host == 2016 );
+	OROCHECK( oroFree( (oroDeviceptr)x_device ) );
+	OROCHECK( oroModuleUnload( module ) );
+}
 #if 0
 TEST_F( OroTestBase, link_addFile )
 {
