@@ -2596,6 +2596,38 @@ extern tmake_hipPos *make_hipPos;
 
 
 
+// Run-time linker of the HIP runtime (hipLink*), declared here rather than in the generated region above.
+// It links SPIR-V modules (hipJitInputSpirv). The entry points exist from HIP 6.4 on and stay null before.
+enum hipJitInputType
+{
+	hipJitInputCubin = 0,
+	hipJitInputPtx = 1,
+	hipJitInputFatBinary = 2,
+	hipJitInputObject = 3,
+	hipJitInputLibrary = 4,
+	hipJitInputNvvm = 5,
+	hipJitNumLegacyInputTypes = 6,
+	hipJitInputLLVMBitcode = 100,
+	hipJitInputLLVMBundledBitcode = 101,
+	hipJitInputLLVMArchivesOfBundledBitcode = 102,
+	hipJitInputSpirv = 103,
+	hipJitNumInputTypes = 10,
+};
+typedef enum hipJitInputType hipJitInputType;
+typedef struct ihipLinkState_t * hipLinkState_t;
+typedef hipError_t HIPAPI thipLinkAddData(hipLinkState_t state, hipJitInputType type, void * data, size_t size, const char * name, unsigned int numOptions, hipJitOption * options, void ** optionValues);
+typedef hipError_t HIPAPI thipLinkAddFile(hipLinkState_t state, hipJitInputType type, const char * path, unsigned int numOptions, hipJitOption * options, void ** optionValues);
+typedef hipError_t HIPAPI thipLinkComplete(hipLinkState_t state, void ** hipBinOut, size_t * sizeOut);
+typedef hipError_t HIPAPI thipLinkCreate(unsigned int numOptions, hipJitOption * options, void ** optionValues, hipLinkState_t * stateOut);
+typedef hipError_t HIPAPI thipLinkDestroy(hipLinkState_t state);
+extern thipLinkAddData *hipLinkAddData;
+extern thipLinkAddFile *hipLinkAddFile;
+extern thipLinkComplete *hipLinkComplete;
+extern thipLinkCreate *hipLinkCreate;
+extern thipLinkDestroy *hipLinkDestroy;
+
+
+
 enum {
   HIPEW_SUCCESS = 0,
   HIPEW_ERROR_OPEN_FAILED = -1,

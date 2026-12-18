@@ -1167,6 +1167,31 @@ orortcResult OROAPI orortcLinkDestroy(orortcLinkState hip_link_state);
 
 
 
+// Run-time linking with the driver API, declared here rather than in the generated region above: hipLink* on AMD,
+// cuLink* on NVIDIA. On AMD the inputs are SPIR-V (oroJitInputSpirv), which needs HIP 6.4 or later
+// (oroErrorNotSupported before); the linker accepts none of the CUDA JIT options and uses the input name as a file
+// name, so pass a plain name without directories. The image returned by oroLinkComplete belongs to the link state
+// and stays valid until oroLinkDestroy.
+typedef hipLinkState_t oroLinkState_t;
+typedef hipJitInputType oroJitInputType;
+	const hipJitInputType oroJitInputCubin = hipJitInputCubin;
+	const hipJitInputType oroJitInputPtx = hipJitInputPtx;
+	const hipJitInputType oroJitInputFatBinary = hipJitInputFatBinary;
+	const hipJitInputType oroJitInputObject = hipJitInputObject;
+	const hipJitInputType oroJitInputLibrary = hipJitInputLibrary;
+	const hipJitInputType oroJitInputNvvm = hipJitInputNvvm;
+	const hipJitInputType oroJitInputLLVMBitcode = hipJitInputLLVMBitcode;
+	const hipJitInputType oroJitInputLLVMBundledBitcode = hipJitInputLLVMBundledBitcode;
+	const hipJitInputType oroJitInputLLVMArchivesOfBundledBitcode = hipJitInputLLVMArchivesOfBundledBitcode;
+	const hipJitInputType oroJitInputSpirv = hipJitInputSpirv;
+oroError_t OROAPI oroLinkAddData(oroLinkState_t state, oroJitInputType type, void * data, size_t size, const char * name, unsigned int numOptions, oroJitOption * options, void ** optionValues);
+oroError_t OROAPI oroLinkAddFile(oroLinkState_t state, oroJitInputType type, const char * path, unsigned int numOptions, oroJitOption * options, void ** optionValues);
+oroError_t OROAPI oroLinkComplete(oroLinkState_t state, void ** binOut, size_t * sizeOut);
+oroError_t OROAPI oroLinkCreate(unsigned int numOptions, oroJitOption * options, void ** optionValues, oroLinkState_t * stateOut);
+oroError_t OROAPI oroLinkDestroy(oroLinkState_t state);
+
+
+
 
 
 enum oroApi

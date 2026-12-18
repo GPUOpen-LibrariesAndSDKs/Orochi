@@ -158,7 +158,12 @@ void RadixSort::compileKernels( const std::string& kernelPath, const std::string
 	{
 		const bool isAmd = oroGetCurAPI( 0 ) == ORO_API_HIP;
 		binaryPath = getCurrentDir();
+#if defined( ORO_PRECOMPILED_SPIRV )
+		// the kernels as AMDGCN SPIR-V, which the driver compiles for the device when it loads them
+		binaryPath += isAmd ? "oro_compiled_kernels_spirv.hipfb" : "oro_compiled_kernels.fatbin";
+#else
 		binaryPath += isAmd ? "oro_compiled_kernels.hipfb" : "oro_compiled_kernels.fatbin";
+#endif
 		log = "loading pre-compiled kernels at path : " + binaryPath;
 	}
 	else
